@@ -20,7 +20,8 @@ Grance eliminates the boilerplate typically associated with GraphQL schema defin
 - Pydantic model support for complex object types
 - Built-in field name conversion (snake_case to camelCase)
 - Seamless integration with graphql-core
-- Support for nullable types, lists, and nested objects
+- Support for nullable types, lists, and nested or recursive objects
+- Query and mutation resolvers with support for GraphQL variables and context
 
 ## Installation
 
@@ -59,6 +60,14 @@ def greet(name: str) -> str:
 # Query: { greet(name: "Alice") }
 ```
 
+Arguments without a default are required unless the type permits `None`.
+Omitting a nullable argument with no Python default passes `None`; arguments with
+a default use that value when omitted. Passing an explicit GraphQL `null` to a
+nullable argument passes `None` even if the Python default is something else.
+
+Query and mutation names and their arguments are converted to camelCase by
+default. Pydantic output field names are kept as written on the model.
+
 ## Using Pydantic Models
 
 ```python
@@ -75,6 +84,44 @@ def get_user(id: int) -> User:
 
 # Query: { user(id: 1) { id name email } }
 ```
+
+## Mutations and execution options
+
+Register mutations with `@app.mutation(...)` using the same type annotations as
+queries. A schema still needs a query field, even if a client only runs mutations.
+
+```python
+import grance
+from graphql import GraphQLResolveInfo
+
+app = grance.Grance()
+
+@app.query("current_name")
+def current_name(info: GraphQLResolveInfo) -> str:
+    return info.context["name"]
+
+@app.mutation("set_name")
+def set_name(new_name: str, info: GraphQLResolveInfo) -> str:
+    info.context["name"] = new_name
+    return new_name
+
+result = app.execute(
+    """
+    query Read { currentName }
+    mutation Update($name: String!) { setName(newName: $name) }
+    """,
+    operation_name="Update",
+    variable_values={"name": "Alice"},
+    context_value={"name": "Guest"},
+)
+print(result.data)  # {'setName': 'Alice'}
+```
+
+The optional resolver parameters `info` and `obj` receive the GraphQL resolve
+information and the root object (`root_value=`), respectively. These parameters
+are not exposed to the client as arguments.
+`execute()` runs synchronously; use `app.schema` with graphql-core directly if
+you need to control execution yourself.
 
 ## Requirements
 

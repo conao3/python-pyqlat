@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-import fastapi.testclient
+import asyncio
+
+import fastapi
 import grance
+import httpx
 
 grance_app = grance.Grance()
 fastapi_app = fastapi.FastAPI()
@@ -22,9 +25,6 @@ async def graphql(request: fastapi.Request) -> fastapi.Response:
     )
 
 
-client = fastapi.testclient.TestClient(fastapi_app)
-
-
 def test_main():
     query = "{ hello }"
     expected = {
@@ -32,5 +32,15 @@ def test_main():
             "hello": "world",
         },
     }
-    res = client.post("/graphql", content=query)
+
+    async def request() -> httpx.Response:
+        transport = httpx.ASGITransport(app=fastapi_app)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            return await client.post("/graphql", content=query)
+
+    res = asyncio.run(request())
+    assert res.status_code == 200
     assert res.json() == expected

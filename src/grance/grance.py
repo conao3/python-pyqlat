@@ -91,6 +91,59 @@ class TypeConverter:
     def __init__(self) -> None:
         self.input_rules: dict[str, InputTypeFunction[Any]] = {}
         self.output_rules: dict[str, OutputTypeFunction[Any]] = {}
+        self._model_types: dict[type[pydantic.BaseModel], graphql.GraphQLObjectType] = (
+            {}
+        )
+
+    def copy(self) -> TypeConverter:
+        """Copy the rules without sharing model types between schemas."""
+        converter = TypeConverter()
+        converter.input_rules.update(self.input_rules)
+        converter.output_rules.update(self.output_rules)
+        if self.input_rules.get("list") == self._input_list:
+            converter.input_rules["list"] = converter._input_list
+        if self.output_rules.get("list") == self._output_list:
+            converter.output_rules["list"] = converter._output_list
+        if self.output_rules.get("object") == self._output_object:
+            converter.output_rules["object"] = converter._output_object
+        return converter
+
+    def _input_list(self, type_: ReturnType) -> FieldType[graphql.GraphQLList] | None:
+        if typing.get_origin(type_) is list:
+            (element,) = typing.get_args(type_)
+            element_type = self.convert_input_type(element).input_type()
+            return FieldType(type_=graphql.GraphQLList(element_type))
+        return None
+
+    def _output_list(self, type_: ReturnType) -> FieldType[graphql.GraphQLList] | None:
+        if typing.get_origin(type_) is list:
+            (element,) = typing.get_args(type_)
+            element_type = self.convert_output_type(element).output_type()
+            return FieldType(type_=graphql.GraphQLList(element_type))
+        return None
+
+    def _output_object(
+        self,
+        type_: ReturnType,
+    ) -> FieldType[graphql.GraphQLObjectType] | None:
+        if not isinstance(type_, type) or not issubclass(type_, pydantic.BaseModel):
+            return None
+
+        def fields() -> dict[str, graphql.GraphQLField]:
+            result = {}
+            for name, field in type_.model_fields.items():
+                if field.annotation is None:
+                    raise TypeError(
+                        f"Field {name} of {type_.__name__} has no annotation",
+                    )
+                field_type = self.convert_output_type(field.annotation).output_type()
+                result[name] = graphql.GraphQLField(field_type)
+            return result
+
+        if type_ not in self._model_types:
+            # Lazy fields allow models to refer to a type already being defined.
+            self._model_types[type_] = graphql.GraphQLObjectType(type_.__name__, fields)
+        return FieldType(type_=self._model_types[type_])
 
     def input_type_rule[
         T: GraphQLNullableType[graphql.GraphQLType],
@@ -175,33 +228,9 @@ def is_bool(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
         return FieldType(type_=graphql.GraphQLBoolean)
 
 
-@type_converter.input_type_rule("list")
-@type_converter.output_type_rule("list")
-def is_list(type_: ReturnType) -> FieldType[graphql.GraphQLList[Any]] | None:
-    if typing.get_origin(type_) is list:
-        type_ = typing.get_args(type_)[0]
-        inner_type = type_converter.convert_input_type(type_).input_type()
-        return FieldType(type_=graphql.GraphQLList(inner_type))
-
-
-@type_converter.output_type_rule("object")
-def is_object(type_: ReturnType) -> FieldType[graphql.GraphQLObjectType] | None:
-    if isinstance(type_, type) and issubclass(type_, pydantic.BaseModel):
-        fields = {}
-        for name, field_info in type_.model_fields.items():
-            if not field_info.annotation:
-                raise TypeError(f"Field {name} of {type_} has no annotation")
-
-            graphql_type = type_converter.convert_output_type(field_info.annotation)
-
-            fields[name] = graphql.GraphQLField(type_=graphql_type.output_type())
-
-        return FieldType(
-            type_=graphql.GraphQLObjectType(
-                name=type_.__name__,
-                fields=fields,
-            ),
-        )
+type_converter.input_type_rule("list")(type_converter._input_list)
+type_converter.output_type_rule("list")(type_converter._output_list)
+type_converter.output_type_rule("object")(type_converter._output_object)
 
 
 def peel_nullable(type_: ReturnType) -> tuple[ReturnType, bool]:
@@ -241,64 +270,108 @@ class Grance:
         self._query: dict[str, graphql.GraphQLField] = {}
         self._mutation: dict[str, graphql.GraphQLField] = {}
         self._subscription: dict[str, graphql.GraphQLField] = {}
+        self._type_converter = type_converter.copy()
 
-    def query[**P, R](self, name_: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
-        name = self.field_name_converter(name_)
+    def _operation[**P, R](
+        self,
+        fields: dict[str, graphql.GraphQLField],
+        name: str,
+    ) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        field_name = self.field_name_converter(name)
 
-        def _query(func: Callable[P, R]) -> Callable[P, R]:
-            resolver_signature = inspect.signature(func)
-            resolver_types = typing.get_type_hints(func)
-            resolver_return_type = type_converter.convert_output_type(
-                resolver_types.pop("return"),
-            )
-            resolver_args = {
-                self.field_name_converter(name): graphql.GraphQLArgument(
-                    type_=type_converter.convert_input_type(type_).input_type(),
-                    default_value=resolver_signature.parameters[name].default,
+        def register(func: Callable[P, R]) -> Callable[P, R]:
+            signature = inspect.signature(func)
+            hints = typing.get_type_hints(func)
+            if "return" not in hints:
+                raise TypeError(
+                    f"Resolver {field_name!r} needs a return type annotation",
                 )
-                for name, type_ in resolver_types.items()
-            }
+            return_type = self._type_converter.convert_output_type(hints["return"])
+            arguments: dict[str, graphql.GraphQLArgument] = {}
+            injected = set()
+            nullable_without_default: dict[str, None] = {}
+            python_names = set()
+
+            for parameter in signature.parameters.values():
+                if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+                    if parameter.name in hints:
+                        raise TypeError(
+                            f"Resolver {field_name!r} cannot expose variadic argument "
+                            f"{parameter.name!r}",
+                        )
+                    continue
+                if parameter.kind == parameter.POSITIONAL_ONLY:
+                    raise TypeError(
+                        f"Resolver {field_name!r} cannot expose positional-only argument "
+                        f"{parameter.name!r}",
+                    )
+                if parameter.name in {"obj", "info"}:
+                    injected.add(parameter.name)
+                    continue
+                if parameter.name not in hints:
+                    if parameter.default is not parameter.empty:
+                        # An unannotated parameter with a default remains Python-only.
+                        continue
+                    raise TypeError(
+                        f"Resolver {field_name!r} argument {parameter.name!r} "
+                        "needs a type annotation",
+                    )
+                argument_name = self.field_name_converter(parameter.name)
+                python_name = (
+                    parameter.name
+                    if self.arg_name_converter is pydantic.alias_generators.to_snake
+                    else self.arg_name_converter(argument_name)
+                )
+                if (
+                    argument_name in arguments
+                    or python_name in python_names
+                    or python_name in {"obj", "info"}
+                ):
+                    raise TypeError(
+                        f"Resolver {field_name!r} argument {parameter.name!r} "
+                        "has a conflicting converted name",
+                    )
+                python_names.add(python_name)
+                argument_type = self._type_converter.convert_input_type(
+                    hints[parameter.name],
+                )
+                default_value = parameter.default
+                if default_value is parameter.empty:
+                    default_value = graphql.Undefined
+                    if not argument_type.required:
+                        nullable_without_default[python_name] = None
+                arguments[argument_name] = graphql.GraphQLArgument(
+                    argument_type.input_type(),
+                    default_value=default_value,
+                    out_name=python_name,
+                )
 
             def resolver(
                 obj: Any,
                 info: graphql.GraphQLResolveInfo,
-                *args: P.args,
-                **kwargs_: P.kwargs,
+                **kwargs: Any,
             ) -> R:
-                kwargs: dict[str, Any] = (
-                    {
-                        self.arg_name_converter(name): value
-                        for name, value in kwargs_.items()
-                    }
-                    | ({"obj": obj} if "obj" in resolver_types else {})
-                    | ({"info": info} if "info" in resolver_types else {})
-                )
+                values = nullable_without_default | kwargs
+                if "obj" in injected:
+                    values["obj"] = obj
+                if "info" in injected:
+                    values["info"] = info
+                return func(**values)
 
-                return func(*args, **kwargs)
-
-            self._query[name] = graphql.GraphQLField(
-                type_=resolver_return_type.output_type(),
-                args=resolver_args,
+            fields[field_name] = graphql.GraphQLField(
+                return_type.output_type(),
+                args=arguments,
                 resolve=resolver,
             )
             return func
 
-        return _query
+        return register
 
-    def mutation[
-        **P,
-        R,
-    ](
-        self,
-        name: str,
-    ) -> Callable[[Callable[P, R]], Callable[P, R]]:
-        def _mutation(func: Callable[P, R]) -> Callable[P, R]:
-            def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                return func(*args, **kwargs)
+    def query[**P, R](self, name_: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        return self._operation(self._query, name_)
 
-            return wrapper
-
-        return _mutation
+    def mutation[**P, R](self, name: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+        return self._operation(self._mutation, name)
 
     def subscription[
         **P,
@@ -322,7 +395,28 @@ class Grance:
                 name="Query",
                 fields=self._query,
             ),
+            mutation=(
+                graphql.GraphQLObjectType(name="Mutation", fields=self._mutation)
+                if self._mutation
+                else None
+            ),
         )
 
-    def execute(self, query: str) -> graphql.ExecutionResult:
-        return graphql.graphql_sync(self.schema, query)
+    def execute(
+        self,
+        query: str,
+        *,
+        root_value: Any = None,
+        context_value: Any = None,
+        variable_values: dict[str, Any] | None = None,
+        operation_name: str | None = None,
+    ) -> graphql.ExecutionResult:
+        """Run a GraphQL document synchronously and return its result."""
+        return graphql.graphql_sync(
+            self.schema,
+            query,
+            root_value=root_value,
+            context_value=context_value,
+            variable_values=variable_values,
+            operation_name=operation_name,
+        )
