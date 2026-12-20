@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/banner.png" alt="Grance: Build GraphQL schemas in Python from type hints and Pydantic models" width="880"></p>
+<p align="center"><img src="docs/assets/banner.png" alt="pyqlat: Build GraphQL schemas in Python from type hints and Pydantic models" width="880"></p>
 
 <p align="center"><strong>Build GraphQL schemas in Python from type hints and Pydantic models</strong></p>
 
@@ -6,7 +6,7 @@
 
 <p align="center"><a href="#installation">Installation</a> | <a href="#quick-start">Quick Start</a> | <a href="#license">License</a> | <a href="#contributing">Contributing</a></p>
 
-<h1>Grance</h1>
+<h1>pyqlat</h1>
 
 A type-driven GraphQL schema builder for Python. Define your GraphQL API using native Python type hints and Pydantic models.
 
