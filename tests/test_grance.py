@@ -129,6 +129,13 @@ def test_recursive_models_are_reused_in_their_own_fields():
     )
 
 
+def test_subscription_is_not_implemented():
+    app = grance.Grance()
+
+    with pytest.raises(NotImplementedError, match="GraphQL subscriptions"):
+        app.subscription("updates")
+
+
 def test_mutation_and_execution_options_share_query_conventions():
     app = grance.Grance()
 

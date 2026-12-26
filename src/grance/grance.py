@@ -375,13 +375,7 @@ class Grance:
         self,
         name: str,
     ) -> Callable[[Callable[P, R]], Callable[P, R]]:
-        def _subscription(func: Callable[P, R]) -> Callable[P, R]:
-            def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                return func(*args, **kwargs)
-
-            return wrapper
-
-        return _subscription
+        raise NotImplementedError("Grance does not support GraphQL subscriptions yet.")
 
     @property
     def schema(self) -> graphql.GraphQLSchema:
