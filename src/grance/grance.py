@@ -4,10 +4,14 @@ import inspect
 import types as pytypes
 import typing
 from collections.abc import Callable
+from enum import Enum
 from typing import Any
 
 import graphql
 import pydantic.alias_generators
+
+from .asgi import PyqlatASGI
+from .scalars import SCALARS
 
 type GraphQLInputType[T: graphql.GraphQLType] = (
     graphql.GraphQLScalarType
@@ -87,6 +91,14 @@ type OutputTypeFunction[T: GraphQLNullableType[graphql.GraphQLType]] = Callable[
 type IdentityFunction[T] = Callable[[T], T]
 
 
+def _resolve_model(
+    value: Any,
+    info: graphql.GraphQLResolveInfo,
+    abstract_type: graphql.GraphQLAbstractType,
+) -> str:
+    return type(value).__name__
+
+
 class TypeConverter:
     def __init__(self) -> None:
         self.input_rules: dict[str, InputTypeFunction[Any]] = {}
@@ -95,18 +107,103 @@ class TypeConverter:
             {}
         )
 
+        self.inputs: dict[type, graphql.GraphQLInputObjectType] = {}
+        self.enums: dict[type, graphql.GraphQLEnumType] = {}
+        self.unions: dict[tuple[type, ...], graphql.GraphQLUnionType] = {}
+        self.interfaces: dict[type, graphql.GraphQLInterfaceType] = {}
+        self.implementations: dict[type, list[graphql.GraphQLInterfaceType]] = {}
+        self.scalars = SCALARS.copy()
+
     def copy(self) -> TypeConverter:
-        """Copy the rules without sharing model types between schemas."""
+        """Bind built-in rules to fresh schema-local type caches."""
         converter = TypeConverter()
-        converter.input_rules.update(self.input_rules)
-        converter.output_rules.update(self.output_rules)
-        if self.input_rules.get("list") == self._input_list:
-            converter.input_rules["list"] = converter._input_list
-        if self.output_rules.get("list") == self._output_list:
-            converter.output_rules["list"] = converter._output_list
-        if self.output_rules.get("object") == self._output_object:
-            converter.output_rules["object"] = converter._output_object
+        converter.scalars.update(self.scalars)
+        for source, target in (
+            (self.input_rules, converter.input_rules),
+            (self.output_rules, converter.output_rules),
+        ):
+            for name, rule in source.items():
+                if getattr(rule, "__self__", None) is self:
+                    rule = getattr(converter, rule.__name__)
+                target[name] = rule
         return converter
+
+    def _leaf(self, type_: ReturnType) -> FieldType | None:
+        if type_ in self.scalars:
+            return FieldType(type_=self.scalars[type_])
+        if isinstance(type_, type) and issubclass(type_, Enum):
+            if type_ not in self.enums:
+                self.enums[type_] = graphql.GraphQLEnumType(
+                    type_.__name__,
+                    type_,
+                    names_as_values=None,
+                )
+            return FieldType(type_=self.enums[type_])
+        return None
+
+    def _input_object(self, type_: ReturnType) -> FieldType | None:
+        if not isinstance(type_, type) or not issubclass(type_, pydantic.BaseModel):
+            return None
+
+        def fields() -> dict[str, graphql.GraphQLInputField]:
+            result = {}
+            for name, field in type_.model_fields.items():
+                converted = self.convert_input_type(field.annotation)
+                default = graphql.Undefined
+                if field.default_factory is not None:
+                    # Leave omitted values to Pydantic so factories run per instance.
+                    converted.required = False
+                elif not field.is_required():
+                    default = field.default
+                elif not converted.required:
+                    default = None
+                result[name] = graphql.GraphQLInputField(
+                    converted.input_type(),
+                    default_value=default,
+                )
+            return result
+
+        def construct(values: dict[str, Any]) -> pydantic.BaseModel:
+            try:
+                return type_.model_validate(values, by_name=True)
+            except pydantic.ValidationError as exc:
+                raise graphql.GraphQLError(
+                    f"Invalid {type_.__name__} input: {exc.errors()[0]['msg']}",
+                ) from exc
+
+        if type_ not in self.inputs:
+            self.inputs[type_] = graphql.GraphQLInputObjectType(
+                type_.__name__ + "Input",
+                fields,
+                out_type=construct,
+            )
+        return FieldType(type_=self.inputs[type_])
+
+    def _union(self, type_: ReturnType) -> FieldType | None:
+        if typing.get_origin(type_) not in (typing.Union, pytypes.UnionType):
+            return None
+        members = typing.get_args(type_)
+        if members not in self.unions:
+            objects = [self.convert_output_type(member).type_ for member in members]
+            if not all(isinstance(obj, graphql.GraphQLObjectType) for obj in objects):
+                raise TypeError("GraphQL union members must be object types")
+            self.unions[members] = graphql.GraphQLUnionType(
+                "Or".join(obj.name for obj in objects),
+                objects,
+                resolve_type=_resolve_model,
+            )
+        return FieldType(type_=self.unions[members])
+
+    def _fields(
+        self,
+        model: type[pydantic.BaseModel],
+    ) -> dict[str, graphql.GraphQLField]:
+        return {
+            name: graphql.GraphQLField(
+                self.convert_output_type(field.annotation).output_type(),
+            )
+            for name, field in model.model_fields.items()
+        }
 
     def _input_list(self, type_: ReturnType) -> FieldType[graphql.GraphQLList] | None:
         if typing.get_origin(type_) is list:
@@ -125,24 +222,19 @@ class TypeConverter:
     def _output_object(
         self,
         type_: ReturnType,
-    ) -> FieldType[graphql.GraphQLObjectType] | None:
+    ) -> FieldType[graphql.GraphQLObjectType | graphql.GraphQLInterfaceType] | None:
         if not isinstance(type_, type) or not issubclass(type_, pydantic.BaseModel):
             return None
 
-        def fields() -> dict[str, graphql.GraphQLField]:
-            result = {}
-            for name, field in type_.model_fields.items():
-                if field.annotation is None:
-                    raise TypeError(
-                        f"Field {name} of {type_.__name__} has no annotation",
-                    )
-                field_type = self.convert_output_type(field.annotation).output_type()
-                result[name] = graphql.GraphQLField(field_type)
-            return result
-
+        if type_ in self.interfaces:
+            return FieldType(type_=self.interfaces[type_])
         if type_ not in self._model_types:
             # Lazy fields allow models to refer to a type already being defined.
-            self._model_types[type_] = graphql.GraphQLObjectType(type_.__name__, fields)
+            self._model_types[type_] = graphql.GraphQLObjectType(
+                type_.__name__,
+                lambda: self._fields(type_),
+                interfaces=lambda: self.implementations.get(type_, []),
+            )
         return FieldType(type_=self._model_types[type_])
 
     def input_type_rule[
@@ -227,22 +319,20 @@ def is_bool(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
 type_converter.input_type_rule("list")(type_converter._input_list)
 type_converter.output_type_rule("list")(type_converter._output_list)
 type_converter.output_type_rule("object")(type_converter._output_object)
+type_converter.input_type_rule("object")(type_converter._input_object)
+type_converter.output_type_rule("union")(type_converter._union)
+type_converter.input_type_rule("leaf")(type_converter._leaf)
+type_converter.output_type_rule("leaf")(type_converter._leaf)
 
 
 def peel_nullable(type_: ReturnType) -> tuple[ReturnType, bool]:
     if typing.get_origin(type_) in (typing.Union, pytypes.UnionType):
-        type_list = typing.get_args(type_)
-        if len(type_list) > 2:
-            raise TypeError(f"GraphQL does not support Union type {type_}{type_list}")
-
-        if type(None) in type_list:
-            type_a, type_b = type_list
-            if type_a is type(None):
-                inner_type = type_b
-            else:
-                inner_type = type_a
-            return inner_type, True
-
+        args = typing.get_args(type_)
+        if type(None) in args:
+            return (
+                typing.Union[tuple(arg for arg in args if arg is not type(None))],
+                True,
+            )
     return type_, False
 
 
@@ -265,6 +355,36 @@ class Grance:
         self._mutation: dict[str, graphql.GraphQLField] = {}
         self._subscription: dict[str, graphql.GraphQLField] = {}
         self._type_converter = type_converter.copy()
+
+    def asgi_app(self, path: str = "/graphql") -> PyqlatASGI:
+        return PyqlatASGI(self, path=path)
+
+    def scalar(self, python_type: type, scalar: graphql.GraphQLScalarType) -> None:
+        self._type_converter.scalars[python_type] = scalar
+
+    def interface(
+        self,
+        base: type[pydantic.BaseModel],
+        *models: type[pydantic.BaseModel],
+    ) -> None:
+        """Register a Pydantic interface and concrete subclasses before resolvers."""
+        converter = self._type_converter
+        if (
+            not models
+            or not issubclass(base, pydantic.BaseModel)
+            or any(model is base or not issubclass(model, base) for model in models)
+        ):
+            raise TypeError("An interface needs concrete Pydantic subclasses")
+        if base in converter.interfaces or base in converter._model_types:
+            raise TypeError(f"{base.__name__} is already registered")
+        interface = graphql.GraphQLInterfaceType(
+            base.__name__,
+            lambda: converter._fields(base),
+            resolve_type=_resolve_model,
+        )
+        converter.interfaces[base] = interface
+        for model in dict.fromkeys(models):
+            converter.implementations.setdefault(model, []).append(interface)
 
     def _operation[**P, R](
         self,
@@ -380,6 +500,10 @@ class Grance:
     @property
     def schema(self) -> graphql.GraphQLSchema:
         return graphql.GraphQLSchema(
+            types=[
+                self._type_converter.convert_output_type(model).type_
+                for model in self._type_converter.implementations
+            ],
             query=graphql.GraphQLObjectType(
                 name="Query",
                 fields=self._query,
