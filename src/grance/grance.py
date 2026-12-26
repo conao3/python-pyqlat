@@ -99,6 +99,49 @@ def _resolve_model(
     return type(value).__name__
 
 
+class _ModelDefault(dict[str, Any]):
+    """Expose a model default to schema printing and introspection.
+
+    Fields are converted lazily because input types may refer to later
+    registrations. graphql-core reads internal values by subscription when printing
+    a default, but reads external values with get() when coercing an omitted
+    nullable input object.
+    """
+
+    def __init__(
+        self,
+        model: pydantic.BaseModel,
+        type_: graphql.GraphQLInputObjectType,
+    ) -> None:
+        super().__init__(
+            (name, value) for name, value in model if name in type(model).model_fields
+        )
+        self._type = type_
+
+    def __getitem__(self, name: str) -> Any:
+        return _schema_default(super().__getitem__(name), self._type.fields[name].type)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        if name not in self:
+            return default
+        node = graphql.ast_from_value(self[name], self._type.fields[name].type)
+        return default if node is None else graphql.value_from_ast_untyped(node)
+
+
+def _schema_default(value: Any, type_: graphql.GraphQLInputType) -> Any:
+    type_ = graphql.get_nullable_type(type_)
+    if isinstance(value, pydantic.BaseModel) and graphql.is_input_object_type(type_):
+        return _ModelDefault(value, type_)
+    if isinstance(value, (list, tuple)) and graphql.is_list_type(type_):
+        return [_schema_default(item, type_.of_type) for item in value]
+    if graphql.is_enum_type(type_):
+        # Models with use_enum_values hold the raw value instead of the member.
+        for member in type_.values.values():
+            if isinstance(member.value, Enum) and member.value.value == value:
+                return member.value
+    return value
+
+
 class TypeConverter:
     def __init__(self) -> None:
         self.input_rules: dict[str, InputTypeFunction[Any]] = {}
@@ -353,7 +396,6 @@ class Grance:
 
         self._query: dict[str, graphql.GraphQLField] = {}
         self._mutation: dict[str, graphql.GraphQLField] = {}
-        self._subscription: dict[str, graphql.GraphQLField] = {}
         self._type_converter = type_converter.copy()
 
     def asgi_app(self, path: str = "/graphql") -> PyqlatASGI:
@@ -405,6 +447,7 @@ class Grance:
             injected = set()
             nullable_without_default: dict[str, None] = {}
             python_names = set()
+            model_defaults: dict[str, tuple[Any, Any]] = {}
 
             for parameter in signature.parameters.values():
                 if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
@@ -455,6 +498,11 @@ class Grance:
                     default_value = graphql.Undefined
                     if not argument_type.required:
                         nullable_without_default[python_name] = None
+                elif graphql.is_input_object_type(
+                    graphql.get_named_type(argument_type.type_),
+                ):
+                    default_value = _schema_default(default_value, argument_type.type_)
+                    model_defaults[python_name] = (default_value, parameter.default)
                 arguments[argument_name] = graphql.GraphQLArgument(
                     argument_type.input_type(),
                     default_value=default_value,
@@ -467,6 +515,9 @@ class Grance:
                 **kwargs: Any,
             ) -> R:
                 values = nullable_without_default | kwargs
+                for name, (exposed, default) in model_defaults.items():
+                    if values.get(name) is exposed:
+                        values[name] = default
                 if "obj" in injected:
                     values["obj"] = obj
                 if "info" in injected:

@@ -14,11 +14,11 @@ def handler_roll_three_dice(num_dice: int, num_sides: int = 6) -> list[int]:
 
 
 def test_main(mocker: Any):
-    mocker.patch.object(random, "randint", return_value=2)
+    randint = mocker.patch.object(random, "randint", return_value=2)
 
     query = """
     {
-        rollThreeDice(numDice: 3, numSides: 6)
+        rollThreeDice(numDice: 3, numSides: 9)
     }
     """
     expected = {
@@ -27,3 +27,4 @@ def test_main(mocker: Any):
         },
     }
     assert app.execute(query).formatted == expected
+    assert randint.call_args_list == [mocker.call(1, 9)] * 3
