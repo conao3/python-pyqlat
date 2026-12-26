@@ -6,6 +6,8 @@ import grance
 import graphql
 import pydantic
 import pytest
+from grance.grance import FieldType
+from grance.grance import TypeConverter
 
 
 class Item(pydantic.BaseModel):
@@ -192,6 +194,48 @@ def test_default_name_mapping_uses_the_declared_python_parameter():
         return user_ID
 
     assert_data(app.execute('{ label(userId: "value") }'), {"label": "value"})
+
+
+def test_none_arg_converter_binds_the_declared_python_parameter():
+    app = grance.Grance(arg_name_converter=None)
+
+    @app.query("label")
+    def label(user_id: str) -> str:
+        return user_id
+
+    assert_data(app.execute('{ label(userId: "value") }'), {"label": "value"})
+
+
+def test_custom_arg_converter_detects_conflicting_python_names():
+    app = grance.Grance(field_name_converter=None, arg_name_converter=str.lower)
+
+    with pytest.raises(TypeError, match="conflicting converted name"):
+
+        @app.query("label")
+        def label(name: str, NAME: str) -> str:
+            return name + NAME
+
+
+def test_shared_field_type_has_independent_input_and_output_nullability():
+    converter = TypeConverter()
+    shared = FieldType(type_=graphql.GraphQLString)
+
+    @converter.input_type_rule("shared")
+    @converter.output_type_rule("shared")
+    def rule(type_):
+        return shared
+
+    optional_input = converter.convert_input_type(str | None)
+    assert shared.required
+    required_output = converter.convert_output_type(str)
+    required_input = converter.convert_input_type(str)
+    optional_output = converter.convert_output_type(str | None)
+
+    assert shared.required
+    assert not optional_input.required
+    assert required_output.required
+    assert required_input.required
+    assert not optional_output.required
 
 
 def test_custom_name_converters_are_preserved_for_queries_and_mutations():

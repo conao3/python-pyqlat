@@ -175,9 +175,7 @@ class TypeConverter:
         # priority: last added rule -> first added rule
         for func in reversed(self.input_rules.values()):
             if ret := func(type_):
-                ret.required = not nullable
-
-                return ret
+                return ret.model_copy(update={"required": not nullable})
 
         raise TypeError(f"Cannot convert {type_} to GraphQL type")
 
@@ -190,9 +188,7 @@ class TypeConverter:
         # priority: last added rule -> first added rule
         for func in reversed(self.output_rules.values()):
             if ret := func(type_):
-                ret.required = not nullable
-
-                return ret
+                return ret.model_copy(update={"required": not nullable})
 
         raise TypeError(f"Cannot convert {type_} to GraphQL type")
 
@@ -263,9 +259,7 @@ class Grance:
         self.field_name_converter: Callable[[str], str] = (
             field_name_converter if field_name_converter is not None else lambda x: x
         )
-        self.arg_name_converter: Callable[[str], str] = (
-            arg_name_converter if arg_name_converter is not None else lambda x: x
-        )
+        self.arg_name_converter = arg_name_converter
 
         self._query: dict[str, graphql.GraphQLField] = {}
         self._mutation: dict[str, graphql.GraphQLField] = {}
@@ -319,7 +313,8 @@ class Grance:
                 argument_name = self.field_name_converter(parameter.name)
                 python_name = (
                     parameter.name
-                    if self.arg_name_converter is pydantic.alias_generators.to_snake
+                    if self.arg_name_converter is None
+                    or self.arg_name_converter is pydantic.alias_generators.to_snake
                     else self.arg_name_converter(argument_name)
                 )
                 if (
