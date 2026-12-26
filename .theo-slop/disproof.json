@@ -1,0 +1,60 @@
+{
+  "stage": 2,
+  "base": "ddf50b7c4367d0918abcca8a6cf821cc73f80b8e",
+  "auditor_commit": "f0a1a580329fd53919e0a9d84123ad4d87d9655b",
+  "counts": {
+    "survived": 3,
+    "disproved": 0,
+    "vetoed": 1
+  },
+  "findings": [
+    {
+      "id": "F1",
+      "path": "src/grance/grance.py",
+      "line": 453,
+      "status": "survived",
+      "title": "A client rejects a valid omitted argument",
+      "evidence": "With Item(n=4) as the resolver default, the server returned 4 for get and 9 for get(item:{n:9}). Both calls received Item instances. The printed field was `get(item: ItemInput!): Int!` and introspection returned null for defaultValue. I rebuilt the client schema with graphql.build_client_schema(graphql.introspection_from_schema(app.schema)). Validation of `{get}` then failed because item was required.\n\n_operation passes the model instance directly to GraphQLArgument. The input constructor at grance.py:178 handles supplied objects. The enum field default in tests/test_types.py:50 covers a different path. Require a round trip preserving `{n: 4}`, client validation and model delivery for omitted and explicit inputs. Preserve the omission and null rules in README.md:63-66."
+    },
+    {
+      "id": "F2",
+      "path": "src/grance/grance.py",
+      "line": 476,
+      "status": "vetoed",
+      "title": "Rejecting replacement changes public registration behavior",
+      "evidence": "Registering foo_bar then fooBar returned second for both query and mutation. Registering fooBar again on the query returned first while the mutation still returned second. The shared assignment replaces a field within one namespace. The conflict checks in tests/test_grance.py:216,263 concern two arguments in one signature. They establish no uniqueness rule across decorators.\n\nNeither the documented converter behavior nor the in-tree callers establish that replacement is forbidden. A downstream caller can replace a resolver through the public decorators today. Raising on collisions would break that use. Preserve replacement, custom converters and separate operation namespaces."
+    },
+    {
+      "id": "F3",
+      "path": "src/grance/grance.py",
+      "line": 356,
+      "status": "survived",
+      "title": "The private subscription dictionary has no reader",
+      "evidence": "The only source occurrence of _subscription is its allocation. The public subscription method raises immediately at grance.py:491 and schema builds only query and mutation roots. I wrapped Grance.__init__ in memory to delete the attribute after initialization. All 55 tests still passed, including tests/test_grance.py:132. Only the allocation qualifies for removal. Keep the method, exception and message."
+    },
+    {
+      "id": "F4",
+      "path": "tests/graphqljs/test_04_passing_arguments.py",
+      "line": 17,
+      "status": "survived",
+      "title": "The dice test accepts a dropped argument",
+      "evidence": "I removed num_sides from the resolver kwargs in memory. The original test still passed with three randint(1, 6) calls. With numSides set to 9, the intact resolver made three (1, 9) calls and the altered resolver made three (1, 6) calls. Both returned [2, 2, 2] under the constant mock. The basic types example supplies no side count.\n\nKeep the result assertion and compare the full mock call list against three calls with the non-default bound. This is a reproducible test defect. No runtime dice bug or speedup is claimed."
+    }
+  ],
+  "additional_checks": [
+    {
+      "id": "10wh",
+      "status": "vetoed",
+      "title": "Reusing the public schema breaks callers",
+      "evidence": "I reran the 10wh.md prototype on 2,000 fields with 12 paired batches of 20 checked queries. The geometric speedup was 8.402x and the lower 95% interval endpoint was 7.379x. The fixed-schema benchmark clears 1.5x.\n\nReading schema before registering a mutation works in Grance, as required by tests/test_grance.py:146. Reuse instead reported that mutation was unconfigured. Removing x from a returned query root field map also broke the next {x} only under Reuse. Registration invalidation alone would leave this second failure. Both execute and ASGI (asgi.py:138) consume the public property. Reject this prototype."
+    },
+    {
+      "id": "ci-wins",
+      "status": "disproved",
+      "title": "Net CI savings are unverified",
+      "evidence": "ci.yml:23-29 selects Python 3.14 before installing Poetry. The 4.453 s estimate compares a cold local install with repeat installs on Python 3.12 in an existing environment. It excludes cache lookup, transfer and save costs. No hosted comparison establishes at least one second saved. Keep the workflow and actions.lock unchanged."
+    }
+  ],
+  "scope": "The counts cover F1-F4 from audit.json. The separate performance proposals are assessed below. The pinned tree differs from the baseline only in Stage 1 reports. I used Python 3.12.14 and all 40 locked packages. The unchanged suite passed all 55 tests.\n\nKeep every symbol in api-surface.before.txt, including Grance, PyqlatASGI, the type converters, SCALARS and grance.util.subr.identity. No downstream repositories were tested. Keep both direct and HTTP examples. The victim-sleep veto protects asyncio.sleep(0) in tests/test_asgi.py:22. It lets the async resolver suspend and has no timed delay. No sleep or test removal qualifies.",
+  "workflow_actions_lock_needed": false
+}
