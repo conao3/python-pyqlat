@@ -1,0 +1,47 @@
+{
+  "base": "ddf50b7c4367d0918abcca8a6cf821cc73f80b8e",
+  "python": "3.12.14",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "dependencies": "All 40 poetry.lock package versions installed via uv in a fresh venv",
+  "command": "PYTHONPATH=src python -m pytest -q",
+  "clock": "perf_counter_ns around fresh subprocess including startup and exit",
+  "runs": [
+    {
+      "wall_seconds": 1.551828744,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.581391937,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.677621129,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.635163523,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.555748597,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.627920561,
+      "passed": 55,
+      "exit_code": 0
+    },
+    {
+      "wall_seconds": 0.898785431,
+      "passed": 55,
+      "exit_code": 0
+    }
+  ],
+  "median_seconds": 0.635163523,
+  "observed_flakes": []
+}

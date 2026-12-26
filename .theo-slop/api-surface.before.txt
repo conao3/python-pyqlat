@@ -1,0 +1,76 @@
+grance at ddf50b7c4367d0918abcca8a6cf821cc73f80b8e
+Source declarations, explicit re-exports, constructors, call hooks and public instance fields. Inherited members and external imports excluded.
+
+src/grance/__init__.py
+export PyqlatASGI from .asgi
+export Grance from .grance
+
+src/grance/asgi.py
+type Message = dict[str, Any]
+type Receive = Callable[[], Awaitable[Message]]
+type Send = Callable[[Message], Awaitable[None]]
+class PyqlatASGI:
+    def __init__(self, app: Grance, path: str='/graphql') -> None:
+        self.app = app
+        self.path = path
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
+
+src/grance/grance.py
+type GraphQLInputType[T: graphql.GraphQLType] = graphql.GraphQLScalarType | graphql.GraphQLEnumType | graphql.GraphQLInputObjectType | graphql.GraphQLWrappingType[T]
+type GraphQLInputInnerType = graphql.GraphQLScalarType | graphql.GraphQLEnumType | graphql.GraphQLInputObjectType
+type GraphQLOutputType[T: graphql.GraphQLType] = graphql.GraphQLScalarType | graphql.GraphQLObjectType | graphql.GraphQLInterfaceType | graphql.GraphQLUnionType | graphql.GraphQLEnumType | graphql.GraphQLWrappingType[T]
+type GraphQLOutputInnerType = graphql.GraphQLScalarType | graphql.GraphQLObjectType | graphql.GraphQLInterfaceType | graphql.GraphQLUnionType | graphql.GraphQLEnumType
+type GraphQLNullableType[T: graphql.GraphQLType] = graphql.GraphQLScalarType | graphql.GraphQLObjectType | graphql.GraphQLInterfaceType | graphql.GraphQLUnionType | graphql.GraphQLEnumType | graphql.GraphQLInputObjectType | graphql.GraphQLList[T]
+type ReturnType = type | pytypes.GenericAlias
+class FieldType[T: GraphQLNullableType[graphql.GraphQLType]](pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+    type_: T
+    required: bool = True
+    def input_type(self) -> GraphQLInputType[T]:
+    def output_type(self) -> GraphQLOutputType[T]:
+type InputTypeFunction[T: GraphQLNullableType[graphql.GraphQLType]] = Callable[[ReturnType], FieldType[T] | None]
+type OutputTypeFunction[T: GraphQLNullableType[graphql.GraphQLType]] = Callable[[ReturnType], FieldType[T] | None]
+type IdentityFunction[T] = Callable[[T], T]
+class TypeConverter:
+    def __init__(self) -> None:
+        self.input_rules: dict[str, InputTypeFunction[Any]] = {}
+        self.output_rules: dict[str, OutputTypeFunction[Any]] = {}
+        self.inputs: dict[type, graphql.GraphQLInputObjectType] = {}
+        self.enums: dict[type, graphql.GraphQLEnumType] = {}
+        self.unions: dict[tuple[type, ...], graphql.GraphQLUnionType] = {}
+        self.interfaces: dict[type, graphql.GraphQLInterfaceType] = {}
+        self.implementations: dict[type, list[graphql.GraphQLInterfaceType]] = {}
+        self.scalars = SCALARS.copy()
+    def copy(self) -> TypeConverter:
+    def input_type_rule[T: GraphQLNullableType[graphql.GraphQLType]](self, name: str) -> IdentityFunction[InputTypeFunction[T]]:
+    def output_type_rule[T: GraphQLNullableType[graphql.GraphQLType]](self, name: str) -> IdentityFunction[OutputTypeFunction[T]]:
+    def convert_input_type(self, type_: ReturnType) -> FieldType[GraphQLInputInnerType]:
+    def convert_output_type(self, type_: ReturnType) -> FieldType[GraphQLOutputInnerType]:
+type_converter = TypeConverter()
+def is_str(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
+def is_int(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
+def is_float(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
+def is_bool(type_: ReturnType) -> FieldType[graphql.GraphQLScalarType] | None:
+def peel_nullable(type_: ReturnType) -> tuple[ReturnType, bool]:
+class Grance:
+    def __init__(self, field_name_converter: Callable[[str], str] | None=pydantic.alias_generators.to_camel, arg_name_converter: Callable[[str], str] | None=pydantic.alias_generators.to_snake) -> None:
+        self.field_name_converter: Callable[[str], str] = field_name_converter if field_name_converter is not None else lambda x: x
+        self.arg_name_converter = arg_name_converter
+    def asgi_app(self, path: str='/graphql') -> PyqlatASGI:
+    def scalar(self, python_type: type, scalar: graphql.GraphQLScalarType) -> None:
+    def interface(self, base: type[pydantic.BaseModel], *models: type[pydantic.BaseModel]) -> None:
+    def query[**P, R](self, name_: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    def mutation[**P, R](self, name: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    def subscription[**P, R](self, name: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    @property
+    def schema(self) -> graphql.GraphQLSchema:
+    def execute(self, query: str, *, root_value: Any=None, context_value: Any=None, variable_values: dict[str, Any] | None=None, operation_name: str | None=None) -> graphql.ExecutionResult:
+
+src/grance/scalars.py
+SCALARS = {date: _string_scalar('Date', date, date.fromisoformat, date.isoformat), datetime: _string_scalar('DateTime', datetime, _datetime, datetime.isoformat), UUID: _string_scalar('UUID', UUID, UUID, str)}
+
+src/grance/util/__init__.py
+export subr from .
+
+src/grance/util/subr.py
+def identity[T](x: T) -> T:
